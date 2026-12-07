@@ -559,21 +559,15 @@ def get_filecontent_from_path(path):
 
 	if path.startswith("assets/"):
 		# from public folder
-		base_path = os.path.abspath("assets")
 		full_path = os.path.abspath(path)
 	elif path.startswith("files/"):
 		# public file
-		base_path = os.path.abspath(frappe.get_site_path("public", "files"))
-		full_path = os.path.abspath(frappe.get_site_path("public", path))
+		full_path = frappe.get_site_path("public", path)
 	elif path.startswith("private/files/"):
 		# private file
-		base_path = os.path.abspath(frappe.get_site_path("private", "files"))
-		full_path = os.path.abspath(frappe.get_site_path(path))
+		full_path = frappe.get_site_path(path)
 	else:
-		return None
-
-	if os.path.commonpath((base_path, full_path)) != base_path:
-		return None
+		full_path = path
 
 	if os.path.exists(full_path):
 		with open(full_path, "rb") as f:
