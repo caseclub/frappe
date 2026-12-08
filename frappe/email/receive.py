@@ -650,8 +650,7 @@ class InboundMail(Email):
 
 		communication = self.is_exist_in_system()
 		if communication:
-			if str(communication.uid) != str(self.uid):
-				communication.update_db(uid=self.uid)
+			communication.update_db(uid=self.uid)
 			data = self.as_dict()
 			if data.get("bcc") and not communication.bcc:
 				communication.update_db(bcc=data.get("bcc"))
@@ -935,4 +934,3 @@ class InboundMail(Email):
 			"has_attachment": 1 if self.attachments else 0,
 			"seen": self.seen_status or 0,
 		}
-
