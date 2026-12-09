@@ -263,6 +263,8 @@ def parse_app_name(name: str) -> str:
 		else:
 			_repo = name.rsplit("/", 2)[2]
 		repo = _repo.split(".", 1)[0]
+	elif name in frappe.get_all_apps():
+		return name
 	else:
 		_, repo, _ = fetch_details_from_tag(name)
 	return repo
@@ -361,6 +363,7 @@ def remove_from_installed_apps(app_name):
 			"DefaultValue", {"defkey": "installed_apps"}, "defvalue", json.dumps(installed_apps)
 		)
 		_clear_cache("__global")
+		frappe.local.doc_events_hooks = None
 		frappe.get_single("Installed Applications").update_versions()
 		frappe.db.commit()
 		if frappe.flags.in_install:
@@ -380,7 +383,7 @@ def remove_app(app_name, dry_run=False, yes=False, no_backup=False, force=False)
 			return
 
 	# Don't allow uninstalling if we have dependent apps installed
-	for app in frappe.get_installed_apps():
+	for app in frappe.get_installed_apps(_ensure_on_bench=True):
 		if app != app_name:
 			hooks = frappe.get_hooks(app_name=app)
 			if hooks.required_apps and any(app_name in required_app for required_app in hooks.required_apps):
@@ -415,6 +418,8 @@ def remove_app(app_name, dry_run=False, yes=False, no_backup=False, force=False)
 
 	drop_doctypes = _delete_modules(modules, dry_run=dry_run)
 	_delete_doctypes(drop_doctypes, dry_run=dry_run)
+	# Last, because a re-run after a failure finds the app's remaining doctypes through these rows
+	_delete_module_defs(modules, dry_run=dry_run)
 
 	if not dry_run:
 		remove_from_installed_apps(app_name)
@@ -436,11 +441,9 @@ def remove_app(app_name, dry_run=False, yes=False, no_backup=False, force=False)
 
 
 def _delete_modules(modules: list[str], dry_run: bool) -> list[str]:
-	"""Delete modules belonging to the app and all related doctypes.
+	"""Delete the single doctypes in the app's modules and all records linked to the modules.
 
-	Note: All record linked linked to Module Def are also deleted.
-
-	Returns: list of deleted doctypes."""
+	Return: list of doctypes whose tables still have to be dropped."""
 	drop_doctypes = []
 
 	doctype_link_field_map = _get_module_linked_doctype_field_map()
@@ -461,11 +464,14 @@ def _delete_modules(modules: list[str], dry_run: bool) -> list[str]:
 
 		_delete_linked_documents(module_name, doctype_link_field_map, dry_run=dry_run)
 
+	return drop_doctypes
+
+
+def _delete_module_defs(modules: list[str], dry_run: bool) -> None:
+	for module_name in modules:
 		print(f"* removing Module Def '{module_name}'...")
 		if not dry_run:
 			frappe.delete_doc("Module Def", module_name, ignore_on_trash=True, force=True)
-
-	return drop_doctypes
 
 
 def _delete_linked_documents(module_name: str, doctype_linkfield_map: dict[str, str], dry_run: bool) -> None:
@@ -496,7 +502,11 @@ def _get_module_linked_doctype_field_map() -> dict[str, str]:
 		filters={"fieldtype": "Link", "options": "Module Def"},
 		fields=["parent", "fieldname"],
 	)
-	existing_linked_doctypes = [d for d in linked_doctypes if frappe.db.exists("DocType", d.parent)]
+
+	tables = frappe.db.get_tables(cached=False)
+	existing_linked_doctypes = [
+		d for d in linked_doctypes if frappe.db.exists("DocType", d.parent) and f"tab{d.parent}" in tables
+	]
 
 	for d in existing_linked_doctypes:
 		# DocType deletion is handled separately in the end
@@ -510,8 +520,8 @@ def _delete_doctypes(doctypes: list[str], dry_run: bool) -> None:
 	for doctype in set(doctypes):
 		print(f"* dropping Table for '{doctype}'...")
 		if not dry_run:
-			frappe.delete_doc("DocType", doctype, ignore_on_trash=True, force=True)
 			frappe.db.sql_ddl(f"DROP TABLE IF EXISTS `tab{doctype}`")
+			frappe.delete_doc("DocType", doctype, ignore_on_trash=True, force=True)
 
 
 def post_install(rebuild_website=False):
@@ -752,7 +762,7 @@ def _guess_mariadb_version() -> tuple[int] | None:
 
 
 def extract_files(site_name, file_path):
-	import shutil
+	"""Extract a public/private files archive directly into the site directory."""
 	import subprocess
 
 	from frappe.utils import get_bench_relative_path
@@ -763,24 +773,22 @@ def extract_files(site_name, file_path):
 	frappe.init(site=site_name)
 	abs_site_path = os.path.abspath(frappe.get_site_path())
 
-	# Copy the files to the parent directory and extract
-	shutil.copy2(os.path.abspath(file_path), abs_site_path)
-
-	# Get the file name splitting the file path on
-	tar_name = os.path.split(file_path)[1]
-	tar_path = os.path.join(abs_site_path, tar_name)
+	if not file_path.endswith((".tar", ".tgz")):
+		# Fail loudly on unrecognized extensions. Previous behavior silently
+		# no-op'd — restore reported success with missing files.
+		frappe.destroy()
+		raise ValueError(
+			f"Unsupported archive format for {os.path.basename(file_path)}: expected .tar or .tgz"
+		)
 
 	try:
-		if file_path.endswith(".tar"):
-			subprocess.check_output(["tar", "xvf", tar_path, "--strip", "2"], cwd=abs_site_path)
-		elif file_path.endswith(".tgz"):
-			subprocess.check_output(["tar", "zxvf", tar_path, "--strip", "2"], cwd=abs_site_path)
-	except Exception:
-		raise
+		subprocess.run(
+			["tar", "xf", os.path.abspath(file_path), "--strip", "2"],
+			cwd=abs_site_path,
+			check=True,
+		)
 	finally:
 		frappe.destroy()
-
-	return tar_path
 
 
 def is_downgrade(sql_file_path, verbose=False):
