@@ -51,7 +51,7 @@ from .utils.jinja import (
 )
 from .utils.lazy_loader import lazy_import
 
-__version__ = "15.132.1"
+__version__ = "15.133.1"
 __title__ = "Frappe Framework"
 
 # This if block is never executed when running the code. It is only used for
@@ -1579,7 +1579,7 @@ def get_installed_apps(*, _ensure_on_bench=False) -> list[str]:
 		return []
 
 	if not db:
-		connect()
+		connect(set_admin_as_user=False)
 
 	installed = json.loads(db.get_global("installed_apps") or "[]")
 
